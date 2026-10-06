@@ -26,6 +26,7 @@ package net.fabricmc.loom.configuration.providers.minecraft.mapped;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -35,6 +36,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.StringJoiner;
+import java.util.UUID;
 import java.util.function.Function;
 
 import org.gradle.api.Project;
@@ -145,7 +147,31 @@ public abstract class AbstractMappedMinecraftProvider<M extends MinecraftProvide
 		}
 
 		for (MinecraftJar minecraftJar : minecraftJars) {
-			Files.copy(minecraftJar.getPath(), getBackupJarPath(minecraftJar), StandardCopyOption.REPLACE_EXISTING);
+			// genSources replaces the jar with Files.move instead of writing into it, so the backup can share its contents
+			final Path backupJar = getBackupJarPath(minecraftJar);
+			final Path tempJar = tempSibling(backupJar);
+
+			try {
+				Files.createLink(tempJar, minecraftJar.getPath());
+			} catch (UnsupportedOperationException | IOException e) {
+				Files.copy(minecraftJar.getPath(), tempJar, StandardCopyOption.REPLACE_EXISTING);
+			}
+
+			moveIntoPlace(tempJar, backupJar);
+		}
+	}
+
+	// Unique per call, since several builds or projects may write the same global output at once
+	static Path tempSibling(Path path) {
+		return path.resolveSibling(path.getFileName() + "." + UUID.randomUUID() + ".tmp");
+	}
+
+	// Concurrent builds may share global outputs, so never expose a partially written file
+	static void moveIntoPlace(Path source, Path target) throws IOException {
+		try {
+			Files.move(source, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+		} catch (AtomicMoveNotSupportedException e) {
+			Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
 		}
 	}
 

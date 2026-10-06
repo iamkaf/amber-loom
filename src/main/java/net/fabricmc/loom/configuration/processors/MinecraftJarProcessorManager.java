@@ -45,6 +45,9 @@ import net.fabricmc.loom.api.processor.MappingProcessorContext;
 import net.fabricmc.loom.api.processor.MinecraftJarProcessor;
 import net.fabricmc.loom.api.processor.ProcessorContext;
 import net.fabricmc.loom.api.processor.SpecContext;
+import net.fabricmc.loom.configuration.accesswidener.AccessWidenerJarProcessor;
+import net.fabricmc.loom.configuration.accesswidener.LocalAccessWidenerEntry;
+import net.fabricmc.loom.configuration.ifaceinject.InterfaceInjectionProcessor;
 import net.fabricmc.loom.configuration.processors.speccontext.DeobfSpecContext;
 import net.fabricmc.loom.configuration.processors.speccontext.RemappedSpecContext;
 import net.fabricmc.loom.util.Checksum;
@@ -118,6 +121,27 @@ public final class MinecraftJarProcessorManager {
 		}
 
 		return sj.toString();
+	}
+
+	/**
+	 * Whether every processor's inputs are hashed by content, so that every project with the same processors can
+	 * share one copy of the processed jar. Local access wideners also hash by content, but they change often enough
+	 * that sharing them would only fill the global cache.
+	 */
+	public boolean isShareableBetweenProjects() {
+		return jarProcessors.stream().allMatch(entry -> {
+			if (entry.processor() instanceof InterfaceInjectionProcessor
+					|| entry.processor() instanceof ModJavadocProcessor
+					|| entry.processor() instanceof JsrAnnotationRemapperProcessor) {
+				return true;
+			}
+
+			if (entry.processor() instanceof AccessWidenerJarProcessor && entry.spec() instanceof AccessWidenerJarProcessor.Spec spec) {
+				return spec.accessWideners().stream().noneMatch(LocalAccessWidenerEntry.class::isInstance);
+			}
+
+			return false;
+		});
 	}
 
 	public String getJarHash() {
