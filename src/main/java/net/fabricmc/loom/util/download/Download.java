@@ -67,12 +67,20 @@ public final class Download {
 			.proxy(ProxySelector.getDefault())
 			.connectTimeout(Duration.ofMinutes(2))
 			.build();
+	// Redirects are not followed, so the build cache token cannot be forwarded to another host.
+	private static final HttpClient MIRROR_CLIENT = HttpClient.newBuilder()
+			.executor(Executors.newVirtualThreadPerTaskExecutor())
+			.followRedirects(HttpClient.Redirect.NEVER)
+			.proxy(ProxySelector.getDefault())
+			.connectTimeout(Duration.ofSeconds(10))
+			.build();
 
 	public static DownloadBuilder create(String url) throws URISyntaxException {
 		return DownloadBuilder.create(url);
 	}
 
 	private final URI url;
+	private final @Nullable String token;
 	private final @Nullable String expectedHash;
 	private final boolean useEtag;
 	private final boolean forceDownload;
@@ -82,8 +90,12 @@ public final class Download {
 	private final HttpClient.Version httpVersion;
 	private final int downloadAttempt;
 
-	Download(URI url, @Nullable String expectedHash, boolean useEtag, boolean forceDownload, boolean offline, Duration maxAge, DownloadProgressListener progressListener, HttpClient.Version httpVersion, int downloadAttempt) {
+	/**
+	 * @param token The build cache token, sent only when {@code url} is on the build cache's mirror
+	 */
+	Download(URI url, @Nullable String token, @Nullable String expectedHash, boolean useEtag, boolean forceDownload, boolean offline, Duration maxAge, DownloadProgressListener progressListener, HttpClient.Version httpVersion, int downloadAttempt) {
 		this.url = url;
+		this.token = token;
 		this.expectedHash = expectedHash;
 		this.useEtag = useEtag;
 		this.forceDownload = forceDownload;
@@ -95,10 +107,16 @@ public final class Download {
 	}
 
 	private HttpRequest.Builder requestBuilder() {
-		return HttpRequest.newBuilder(url)
+		HttpRequest.Builder builder = HttpRequest.newBuilder(url)
 				.timeout(Duration.ofMinutes(10))
 				.version(httpVersion)
 				.GET();
+
+		if (token != null) {
+			builder.header("Authorization", "Bearer " + token);
+		}
+
+		return builder;
 	}
 
 	private HttpRequest getRequest() {
@@ -120,7 +138,7 @@ public final class Download {
 		progressListener.onStart();
 
 		try {
-			return HTTP_CLIENT.send(httpRequest, bodyHandler);
+			return (token == null ? HTTP_CLIENT : MIRROR_CLIENT).send(httpRequest, bodyHandler);
 		} catch (IOException | InterruptedException e) {
 			throw error(e, "Failed to download (%s)", url);
 		}

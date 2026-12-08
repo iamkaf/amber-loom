@@ -38,10 +38,13 @@ import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 @SuppressWarnings("UnusedReturnValue")
 public class DownloadBuilder {
 	private static final Duration ONE_DAY = Duration.ofDays(1);
+	private static final Logger LOGGER = LoggerFactory.getLogger(DownloadBuilder.class);
 
 	private final URI url;
 	private @Nullable String expectedHash = null;
@@ -53,6 +56,7 @@ public class DownloadBuilder {
 	private int maxRetries = 3;
 	private boolean allowInsecureProtocol = false;
 	private HttpClient.Version httpVersion = HttpClient.Version.HTTP_2;
+	private @Nullable BuildCacheMirror mirror = BuildCacheMirror.ENVIRONMENT;
 
 	private DownloadBuilder(URI url) {
 		this.url = url;
@@ -107,17 +111,25 @@ public class DownloadBuilder {
 		return this;
 	}
 
+	/**
+	 * Sets the mirror that serves Mojang's downloads, or {@code null} to download them from Mojang.
+	 */
+	public DownloadBuilder buildCacheMirror(@Nullable BuildCacheMirror mirror) {
+		this.mirror = mirror;
+		return this;
+	}
+
 	public DownloadBuilder httpVersion(HttpClient.Version httpVersion) {
 		this.httpVersion = httpVersion;
 		return this;
 	}
 
-	private Download build(int downloadAttempt) {
+	private Download build(URI source, @Nullable String token, int downloadAttempt) {
 		if (!allowInsecureProtocol && !isSecureUrl(url)) {
 			throw new IllegalArgumentException("Cannot create download for url (%s) with insecure protocol".formatted(url.toString()));
 		}
 
-		return new Download(this.url, this.expectedHash, this.useEtag, this.forceDownload, this.offline, maxAge, progressListener, httpVersion, downloadAttempt);
+		return new Download(source, token, this.expectedHash, this.useEtag, this.forceDownload, this.offline, maxAge, progressListener, httpVersion, downloadAttempt);
 	}
 
 	public CompletableFuture<DownloadResult> downloadPathAsync(Path path, DownloadExecutor executor) {
@@ -151,6 +163,28 @@ public class DownloadBuilder {
 	}
 
 	private <T> T withRetries(DownloadFunction<T> supplier) throws DownloadException {
+		final @Nullable BuildCacheMirror mirror = this.mirror;
+		final @Nullable URI mirrored = mirror == null ? null : mirror.mirror(url);
+
+		if (mirror != null && mirrored != null) {
+			final HttpClient.Version version = httpVersion;
+
+			try {
+				return withRetries(supplier, mirrored, mirror.token());
+			} catch (DownloadException e) {
+				if (e.getStatusCode() == 404) {
+					throw e;
+				}
+
+				LOGGER.warn("Build cache could not serve {}, downloading it directly: {}", url, e.getMessage());
+				httpVersion(version);
+			}
+		}
+
+		return withRetries(supplier, url, null);
+	}
+
+	private <T> T withRetries(DownloadFunction<T> supplier, URI source, @Nullable String token) throws DownloadException {
 		for (int i = 1; i <= maxRetries; i++) {
 			try {
 				if (i == maxRetries) {
@@ -158,7 +192,7 @@ public class DownloadBuilder {
 					httpVersion(HttpClient.Version.HTTP_1_1);
 				}
 
-				return supplier.get(build(i));
+				return supplier.get(build(source, token, i));
 			} catch (DownloadException e) {
 				if (e.getStatusCode() == 404) {
 					// Don't retry on 404's
@@ -166,6 +200,14 @@ public class DownloadBuilder {
 				}
 
 				if (i == maxRetries) {
+					throw failedDownload(e);
+				}
+
+				// Back off for 1, then 2 seconds, so a brief outage can pass.
+				try {
+					Thread.sleep(1000L << (i - 1));
+				} catch (InterruptedException interrupted) {
+					Thread.currentThread().interrupt();
 					throw failedDownload(e);
 				}
 			}
