@@ -25,7 +25,7 @@ tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).all {
 group = 'com.iamkaf.amber.toolchain'
 // Amber Loom versions are the Fabric Loom release they are based on plus an Amber build number
 def upstreamVersion = '1.19.7'
-def amberBuild = 1
+def amberBuild = 2
 version = "${upstreamVersion}+amber.${amberBuild}"
 
 def ENV = System.getenv()
